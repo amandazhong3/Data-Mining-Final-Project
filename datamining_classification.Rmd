@@ -282,11 +282,6 @@ save_fig(p_roc, "roc_curves", 6, 6)
 
 # Which features do the models rely on?
 
-Because all features are standardized, coefficient magnitudes are comparable within a model: each is the
-change in log-odds of malignancy for a one-SD increase in that feature, holding the others fixed.
-Ridge shrinks all coefficients toward zero, so its values are smaller overall; compare rankings, not raw
-sizes, across the two models.
-
 ```{r coefs}
 write.csv(coef_tbl, file.path(TAB_DIR, "classification_coefficients.csv"), row.names = FALSE)
 kable(lasso_sel, digits = 3, row.names = FALSE, col.names = c("Feature", "Lasso coefficient"),
