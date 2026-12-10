@@ -1,0 +1,193 @@
+---
+title: "Breast Cancer Wisconsin (Diagnostic): PCA and k-means"
+author: "Nathan DeBenedictis"
+output: github_document
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE, fig.width = 7, fig.height = 4.5)
+```
+
+## Data
+
+```{r data}
+library(ggplot2)
+set.seed(42)
+
+base <- c("radius", "texture", "perimeter", "area", "smoothness",
+          "compactness", "concavity", "concave_points", "symmetry",
+          "fractal_dim")
+feat_names <- c(paste0(base, "_mean"), paste0(base, "_se"), paste0(base, "_worst"))
+
+wdbc <- read.csv("wdbc.data", header = FALSE,
+                 col.names = c("id", "diagnosis", feat_names))
+wdbc$diagnosis <- factor(wdbc$diagnosis, levels = c("B", "M"),
+                         labels = c("Benign", "Malignant"))
+X <- as.matrix(wdbc[, feat_names])
+
+dim(X)
+table(wdbc$diagnosis)
+```
+
+## PCA
+
+```{r pca}
+pca <- prcomp(X, center = TRUE, scale. = TRUE)
+ve <- pca$sdev^2 / sum(pca$sdev^2)
+var_df <- data.frame(PC = seq_along(ve), prop = ve, cum = cumsum(ve))
+
+print(head(var_df, 10), digits = 3)
+sapply(c(0.8, 0.9, 0.95), function(t) which(cumsum(ve) >= t)[1])
+sum(pca$sdev^2 > 1)
+```
+
+```{r scree}
+ggplot(var_df[1:15, ], aes(PC)) +
+  geom_col(aes(y = prop), fill = "#4C78A8") +
+  geom_line(aes(y = cum), colour = "#E45756") +
+  geom_point(aes(y = cum), colour = "#E45756") +
+  geom_hline(yintercept = 0.9, linetype = "dashed", colour = "grey50") +
+  scale_y_continuous(labels = scales::percent) +
+  labs(title = "Scree plot with cumulative variance",
+       x = "Principal component", y = "Variance explained") +
+  theme_minimal()
+```
+
+### Loadings
+
+```{r loadings}
+load <- as.data.frame(pca$rotation[, 1:2])
+load$feature <- rownames(load)
+
+head(load[order(-abs(load$PC1)), c("feature", "PC1")], 10)
+head(load[order(-abs(load$PC2)), c("feature", "PC2")], 10)
+```
+
+```{r loadings-plot, fig.height = 7}
+load_long <- rbind(
+  data.frame(feature = load$feature, PC = "PC1", loading = load$PC1),
+  data.frame(feature = load$feature, PC = "PC2", loading = load$PC2)
+)
+load_long$feature <- factor(load_long$feature,
+                            levels = load$feature[order(abs(load$PC1))])
+
+ggplot(load_long, aes(loading, feature)) +
+  geom_col(fill = "#4C78A8") +
+  geom_vline(xintercept = 0, colour = "grey40") +
+  facet_wrap(~ PC) +
+  labs(title = "PC1 and PC2 loadings", x = "Loading", y = NULL) +
+  theme_minimal()
+```
+
+### PC1 vs PC2 by diagnosis
+
+```{r pc-scores}
+scores <- data.frame(pca$x[, 1:2], diagnosis = wdbc$diagnosis)
+
+ggplot(scores, aes(PC1, PC2, colour = diagnosis)) +
+  geom_point(alpha = 0.7, size = 1.8) +
+  scale_colour_manual(values = c(Benign = "#4C78A8", Malignant = "#E45756")) +
+  labs(title = "PC1 vs PC2 by diagnosis",
+       x = sprintf("PC1 (%.1f%%)", 100 * ve[1]),
+       y = sprintf("PC2 (%.1f%%)", 100 * ve[2])) +
+  theme_minimal()
+```
+
+## k-means (k = 2)
+
+```{r kmeans}
+Z <- scale(X)
+n_pc <- which(cumsum(ve) >= 0.90)[1]
+n_pc
+
+km_full <- kmeans(Z, centers = 2, nstart = 25)
+km_pc <- kmeans(pca$x[, 1:n_pc], centers = 2, nstart = 25)
+
+eval_km <- function(cl) {
+  tab <- table(cluster = cl, diagnosis = wdbc$diagnosis)
+  print(tab)
+  cat(sprintf("Agreement with diagnosis: %.1f%%\n",
+              100 * sum(apply(tab, 1, max)) / sum(tab)))
+}
+
+eval_km(km_full$cluster)
+eval_km(km_pc$cluster)
+
+100 * max(mean(km_full$cluster == km_pc$cluster),
+          mean(km_full$cluster != km_pc$cluster))
+```
+
+```{r kmeans-labels}
+mal_cluster <- function(cl) {
+  as.integer(names(which.max(table(cl[wdbc$diagnosis == "Malignant"]))))
+}
+
+ml_full <- mal_cluster(km_full$cluster)
+ml_pc <- mal_cluster(km_pc$cluster)
+
+cluster_lab <- factor(ifelse(km_full$cluster == ml_full,
+                             "Malignant-like", "Benign-like"),
+                      levels = c("Benign-like", "Malignant-like"))
+table(cluster = cluster_lab, diagnosis = wdbc$diagnosis)
+
+tab <- table(cluster_lab, wdbc$diagnosis)
+c(recall = tab["Malignant-like", "Malignant"] / sum(tab[, "Malignant"]),
+  specificity = tab["Benign-like", "Benign"] / sum(tab[, "Benign"]))
+```
+
+### Centroid differences
+
+```{r centroids}
+diff_full <- km_full$centers[ml_full, ] - km_full$centers[3 - ml_full, ]
+
+cent_pc_feat <- km_pc$centers %*% t(pca$rotation[, 1:n_pc])
+diff_pc <- cent_pc_feat[ml_pc, ] - cent_pc_feat[3 - ml_pc, ]
+
+cent_df <- data.frame(feature = names(diff_full),
+                      full = diff_full,
+                      pc = diff_pc[names(diff_full)])
+cent_df <- cent_df[order(-abs(cent_df$full)), ]
+rownames(cent_df) <- NULL
+
+head(cent_df, 12)
+cor(cent_df$full, cent_df$pc)
+
+raw_means <- t(aggregate(X, list(cluster = cluster_lab), mean)[, -1])
+colnames(raw_means) <- levels(cluster_lab)
+round(raw_means[cent_df$feature[1:12], ], 3)
+```
+
+```{r centroid-plot}
+top <- head(cent_df, 10)
+top$feature <- factor(top$feature, levels = rev(top$feature))
+
+ggplot(top, aes(full, feature)) +
+  geom_col(fill = "#4C78A8") +
+  geom_text(aes(label = sprintf("%.2f", full)), hjust = -0.15, size = 3) +
+  scale_x_continuous(limits = c(0, 2)) +
+  labs(title = "Top 10 centroid differences (malignant-like minus benign-like)",
+       x = "Centroid difference (SD units)", y = NULL) +
+  theme_minimal()
+```
+
+### Clusters on PC1 vs PC2
+
+```{r cluster-scores}
+cl_scores <- data.frame(pca$x[, 1:2], cluster = cluster_lab,
+                        diagnosis = wdbc$diagnosis)
+cl_scores$mismatch <- (cl_scores$cluster == "Malignant-like") !=
+  (cl_scores$diagnosis == "Malignant")
+sum(cl_scores$mismatch)
+
+ggplot(cl_scores, aes(PC1, PC2)) +
+  geom_point(data = subset(cl_scores, !mismatch),
+             aes(colour = cluster), alpha = 0.7, size = 1.8) +
+  geom_point(data = subset(cl_scores, mismatch),
+             shape = 21, size = 3, colour = "black", stroke = 0.8) +
+  scale_colour_manual(values = c("Benign-like" = "#4C78A8",
+                                 "Malignant-like" = "#E45756")) +
+  labs(title = "k-means clusters on PC1 vs PC2 (circled: cluster does not match diagnosis)",
+       x = sprintf("PC1 (%.1f%%)", 100 * ve[1]),
+       y = sprintf("PC2 (%.1f%%)", 100 * ve[2])) +
+  theme_minimal()
+```
